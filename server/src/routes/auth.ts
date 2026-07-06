@@ -1,23 +1,23 @@
-import { Router, Response } from "express";
+import { Router, Response, Request } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { DB, User } from "../db.js";
+import { User, IUser } from "../models/User.js";
 import { authenticateJWT, AuthenticatedRequest } from "../middleware/auth.js";
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || "FinBuddyAI_Premium_Secret_2026";
 
 // Helper to generate JWT
-function generateToken(user: User): string {
+function generateToken(user: IUser): string {
   return jwt.sign(
-    { id: user.id, email: user.email, isAdmin: !!user.isAdmin },
+    { id: user._id.toString(), email: user.email, isAdmin: !!user.isAdmin },
     JWT_SECRET,
     { expiresIn: "7d" }
   );
 }
 
 // 1. SIGNUP
-router.post("/signup", async (req, res) => {
+router.post("/signup", async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, password, fullName, age, salary, riskLevel } = req.body;
 
@@ -26,9 +26,7 @@ router.post("/signup", async (req, res) => {
       return;
     }
 
-    const dbData = DB.data;
-    const existingUser = dbData.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
     if (existingUser) {
       res.status(400).json({ error: "Email already registered" });
       return;
@@ -42,36 +40,34 @@ router.post("/signup", async (req, res) => {
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const otpExpiry = Date.now() + 10 * 60 * 1000; // 10 minutes
 
-    const newUser: User = {
-      id: "u_" + Math.random().toString(36).substr(2, 9),
+    const newUser = new User({
       email: email.toLowerCase(),
       passwordHash,
       fullName,
       age: Number(age) || 25,
       salary: Number(salary) || 50000,
       riskLevel: riskLevel || "Medium",
-      verified: false, // OTP required
+      verified: false,
       otp,
       otpExpiry,
-      createdAt: new Date().toISOString(),
-    };
+    });
 
-    dbData.users.push(newUser);
-    DB.save(dbData);
+    await newUser.save();
 
     res.status(201).json({
       message: "Registration successful. Please verify OTP.",
-      userId: newUser.id,
+      userId: newUser._id,
       email: newUser.email,
-      otp, // Sending OTP back directly so the user can test easily without real email server!
+      otp, // Sending OTP back directly so the user can test easily!
     });
   } catch (error) {
+    console.error("Signup error:", error);
     res.status(500).json({ error: "Internal server error during signup" });
   }
 });
 
 // 2. LOGIN
-router.post("/login", async (req, res) => {
+router.post("/login", async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, password } = req.body;
 
@@ -80,9 +76,7 @@ router.post("/login", async (req, res) => {
       return;
     }
 
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-
+    const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
       res.status(401).json({ error: "Invalid email or password" });
       return;
@@ -95,19 +89,18 @@ router.post("/login", async (req, res) => {
       return;
     }
 
-    // If verified, generate token and return
+    // If not verified, require OTP
     if (!user.verified) {
-      // Re-trigger OTP
       const otp = Math.floor(100000 + Math.random() * 900000).toString();
       user.otp = otp;
       user.otpExpiry = Date.now() + 10 * 60 * 1000;
-      DB.save(dbData);
+      await user.save();
 
       res.status(202).json({
         message: "OTP verification required",
-        userId: user.id,
+        userId: user._id,
         email: user.email,
-        otp, // sent back for test ease
+        otp,
         verified: false,
       });
       return;
@@ -117,7 +110,7 @@ router.post("/login", async (req, res) => {
     res.json({
       token,
       user: {
-        id: user.id,
+        id: user._id,
         email: user.email,
         fullName: user.fullName,
         age: user.age,
@@ -127,12 +120,13 @@ router.post("/login", async (req, res) => {
       },
     });
   } catch (error) {
+    console.error("Login error:", error);
     res.status(500).json({ error: "Internal server error during login" });
   }
 });
 
 // 3. VERIFY OTP
-router.post("/verify-otp", (req, res) => {
+router.post("/verify-otp", async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, otp } = req.body;
 
@@ -141,9 +135,7 @@ router.post("/verify-otp", (req, res) => {
       return;
     }
 
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-
+    const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -158,14 +150,14 @@ router.post("/verify-otp", (req, res) => {
     user.verified = true;
     user.otp = undefined;
     user.otpExpiry = undefined;
-    DB.save(dbData);
+    await user.save();
 
     const token = generateToken(user);
     res.json({
       message: "Email verified successfully!",
       token,
       user: {
-        id: user.id,
+        id: user._id,
         email: user.email,
         fullName: user.fullName,
         age: user.age,
@@ -175,12 +167,13 @@ router.post("/verify-otp", (req, res) => {
       },
     });
   } catch (error) {
+    console.error("Verify OTP error:", error);
     res.status(500).json({ error: "OTP verification failed" });
   }
 });
 
 // 4. FORGOT PASSWORD
-router.post("/forgot-password", (req, res) => {
+router.post("/forgot-password", async (req: Request, res: Response): Promise<void> => {
   try {
     const { email } = req.body;
 
@@ -189,9 +182,7 @@ router.post("/forgot-password", (req, res) => {
       return;
     }
 
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-
+    const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
       res.status(404).json({ error: "Email not found" });
       return;
@@ -200,20 +191,21 @@ router.post("/forgot-password", (req, res) => {
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     user.otp = otp;
     user.otpExpiry = Date.now() + 10 * 60 * 1000;
-    DB.save(dbData);
+    await user.save();
 
     res.json({
       message: "Reset OTP generated successfully",
       email: user.email,
-      otp, // return OTP directly for testing
+      otp,
     });
   } catch (error) {
+    console.error("Forgot password error:", error);
     res.status(500).json({ error: "Forgot password operation failed" });
   }
 });
 
-// 5. RESET PASSWORD (using OTP)
-router.post("/reset-password", async (req, res) => {
+// 5. RESET PASSWORD
+router.post("/reset-password", async (req: Request, res: Response): Promise<void> => {
   try {
     const { email, otp, newPassword } = req.body;
 
@@ -222,9 +214,7 @@ router.post("/reset-password", async (req, res) => {
       return;
     }
 
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-
+    const user = await User.findOne({ email: email.toLowerCase() });
     if (!user) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -235,33 +225,31 @@ router.post("/reset-password", async (req, res) => {
       return;
     }
 
-    // Reset Password
     const salt = await bcrypt.genSalt(10);
     user.passwordHash = await bcrypt.hash(newPassword, salt);
-    user.verified = true; // Auto-verify on password reset if they had the OTP
+    user.verified = true;
     user.otp = undefined;
     user.otpExpiry = undefined;
-    DB.save(dbData);
+    await user.save();
 
     res.json({ message: "Password reset successful! You can now log in." });
   } catch (error) {
+    console.error("Reset password error:", error);
     res.status(500).json({ error: "Password reset failed" });
   }
 });
 
 // 6. GET CURRENT USER PROFILE
-router.get("/profile", authenticateJWT, (req: AuthenticatedRequest, res: Response) => {
+router.get("/profile", authenticateJWT, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.id === req.user?.id);
-
+    const user = await User.findById(req.user?.id);
     if (!user) {
       res.status(404).json({ error: "User profile not found" });
       return;
     }
 
     res.json({
-      id: user.id,
+      id: user._id,
       email: user.email,
       fullName: user.fullName,
       age: user.age,
@@ -276,11 +264,10 @@ router.get("/profile", authenticateJWT, (req: AuthenticatedRequest, res: Respons
 });
 
 // 7. UPDATE PROFILE
-router.put("/profile", authenticateJWT, (req: AuthenticatedRequest, res: Response) => {
+router.put("/profile", authenticateJWT, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const { fullName, age, salary, riskLevel } = req.body;
-    const dbData = DB.data;
-    const user = dbData.users.find((u) => u.id === req.user?.id);
+    const user = await User.findById(req.user?.id);
 
     if (!user) {
       res.status(404).json({ error: "User profile not found" });
@@ -292,12 +279,12 @@ router.put("/profile", authenticateJWT, (req: AuthenticatedRequest, res: Respons
     if (salary) user.salary = Number(salary);
     if (riskLevel) user.riskLevel = riskLevel;
 
-    DB.save(dbData);
+    await user.save();
 
     res.json({
       message: "Profile updated successfully!",
       user: {
-        id: user.id,
+        id: user._id,
         email: user.email,
         fullName: user.fullName,
         age: user.age,

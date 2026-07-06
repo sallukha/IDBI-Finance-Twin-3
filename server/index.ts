@@ -4,23 +4,19 @@ import dotenv from "dotenv";
 import cors from "cors";
 import { createServer as createViteServer } from "vite";
 
-const mongoUri = process.env.MONGODB_URI || "";
-const mongoDbName = process.env.MONGODB_DB || "finbuddy";
+import connectDB from "./src/config/db.js";
 
-if (mongoUri) {
-  console.log(`MongoDB configured for database: ${mongoDbName}`);
-} else {
-  console.warn("MongoDB URI not set. Falling back to local JSON data store.");
-}
+// Connect to real MongoDB
+connectDB();
 
 // Load environment variables
 dotenv.config();
 
 // Import Routers
-import authRouter from "./src/server/routes/auth.js";
-import financeRouter from "./src/server/routes/finance.js";
-import aiRouter from "./src/server/routes/ai.js";
-import adminRouter from "./src/server/routes/admin.js";
+import authRouter from "./src/routes/auth.js";
+import financeRouter from "./src/routes/finance.js";
+import aiRouter from "./src/routes/ai.js";
+import adminRouter from "./src/routes/admin.js";
 
 async function startServer() {
   const app = express();
@@ -48,8 +44,7 @@ async function startServer() {
   app.get("/api/health", (req, res) => {
     res.json({
       status: "ok",
-      timestamp: new Date().toISOString(),
-      mongodb: mongoUri ? { configured: true, database: mongoDbName } : { configured: false }
+      timestamp: new Date().toISOString()
     });
   });
 
@@ -57,6 +52,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     console.log("Starting server in DEVELOPMENT mode with Vite Middleware...");
     const vite = await createViteServer({
+      root: path.join(process.cwd(), "client"),
       server: { middlewareMode: true },
       appType: "spa",
     });
